@@ -188,7 +188,13 @@ struct Html: Codable, FetchableRecord, PersistableRecord {
 /// One row in a list: the conversation's messages in that folder, newest first.
 struct Conversation: Identifiable, Hashable, Sendable {
     let messages: [Message]
-    var id: String { messages[0].threadId }
+    /// A stack (Stacks.swift) holds conversations from one sender, newest first, and `messages` are all of theirs, so
+    /// what's done to it is done to all of them. It goes by its oldest, so new mail joining keeps it open.
+    var members: [Conversation] = []
+    /// Shown under the open stack with this id.
+    var stacked: String?
+    var id: String { members.last.map { "stack:\($0.id)" } ?? messages[0].threadId }
+    var isStack: Bool { !members.isEmpty }
     var latest: Message { messages[0] }
     var unread: Bool { messages.contains { !$0.seen } }
     var starred: Bool { messages.contains(where: \.starred) }
@@ -244,11 +250,13 @@ extension Conversation {
     /// Searches every folder but Trash and Junk of the account in view, like the web: words in the subject, preview or
     /// sender, also with typos or as part of a longer word, best fit first; plus from:, to:, is:unread, is:starred,
     /// has:attachment, after: and before: (YYYY-MM-DD). Archived accounts only when the caller passes them, for
-    /// in:archived.
+    /// in:archived. The words are found in memory (Search.Index); the table is only read for the rows to show.
     static func search(_ db: GRDB.Database, _ text: String, accounts: [String]) throws -> [Conversation] {
-        var clauses = ["mailboxId NOT IN (SELECT id FROM mailbox WHERE role IN ('trash', 'junk'))", "spam = 0", Folder.within]
-        var args: [DatabaseValueConvertible] = [accounts.json]
-        var typed: [String] = []
+        var filter = Search.Index.Filter(accounts: accounts)
+        var typed: [Search.Term] = []
+        // What the index doesn't hold is asked of the table, only when a chip wants it.
+        var clauses: [String] = []
+        var args: [DatabaseValueConvertible] = []
         for token in text.split(separator: " ") {
             let (key, value) = token.split(separator: ":", maxSplits: 1).count == 2
                 ? (token.prefix { $0 != ":" }.lowercased(), String(token.drop { $0 != ":" }.dropFirst()))
@@ -264,49 +272,25 @@ extension Conversation {
                 args.append("%\(value)%")
             case ("is", "unread"): clauses.append("seen = 0")
             case ("is", "starred"): clauses.append("starred = 1")
-            case ("has", "attachment"): clauses.append("attachments > 0")
+            case ("has", "attachment"): filter.attachment = true
             case ("in", "archived"): break
-            case ("after", _) where date != nil:
-                clauses.append("sentAt >= ?")
-                args.append(date!)
-            case ("before", _) where date != nil:
-                clauses.append("sentAt < ?")
-                args.append(date!)
-            default: typed += Search.words(String(token))
+            case ("after", _) where date != nil: filter.after = Search.Index.stamp(date!)
+            case ("before", _) where date != nil: filter.before = Search.Index.stamp(date!)
+            default: typed += Search.terms(String(token))
             }
         }
-        guard !typed.isEmpty else { return try fetch(db, clauses.joined(separator: " AND "), StatementArguments(args)) }
-        // The index finds every word that starts with what was typed; the list of all its words adds those it's
-        // inside of or a typo away from, so every typed word has to be in the mail one of these ways.
-        let known = try vocabulary(db)
-        let wanted = typed.map(Search.Term.init)
-        let match = wanted.map { t in
-            let close = known.compactMap { w -> (String, Int)? in
-                let l = Search.likeness(t, w)
-                return l == 1 || l == 2 || (l == 3 && w.bytes.count < t.bytes.count) ? (w.text, l) : nil
-            }
-            let words = ["\"\(t.text)\"*"] + close.sorted { $0.1 > $1.1 }.prefix(200).map { "\"\($0.0)\"" }
-            return "(\(words.joined(separator: " OR ")))"
+        if !clauses.isEmpty {
+            filter.only = try Set(Int64.fetchAll(db, sql: "SELECT rowid FROM message WHERE \(clauses.joined(separator: " AND "))", arguments: StatementArguments(args)))
         }
-        clauses.append("rowid IN (SELECT rowid FROM messageSearch WHERE messageSearch MATCH ?)")
-        args.append(match.joined(separator: " AND "))
-        // ponytail: the newest 2000 hits are ranked, older ones only if someone scrolls that far.
-        let rows = try Message.filter(sql: clauses.joined(separator: " AND "), arguments: StatementArguments(args))
-            .order(Column("sentAt").desc).limit(2000).fetchAll(db)
-        // Best fit first, newest first among equals.
-        let scored = rows.map { ($0, Search.score(wanted, sender: "\($0.fromName) \($0.fromAddr)", subject: $0.subject, snippet: $0.snippet)) }
-        // ponytail: the best 200 conversations; a longer list only costs redraws, nobody reads that far.
-        return Array(group(scored.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.sentAt > $1.0.sentAt }.map(\.0)).prefix(200))
-    }
-
-    // Every word in the index, read again at most every half minute: new mail is still found by how its words
-    // start, only typos and word parts in it wait for the next read.
-    private static let terms = Mutex<(read: Date, terms: [Search.Term])>((.distantPast, []))
-    private static func vocabulary(_ db: GRDB.Database) throws -> [Search.Term] {
-        if let fresh = terms.withLock({ $0.read.timeIntervalSinceNow > -30 ? $0.terms : nil }) { return fresh }
-        let list = try String.fetchAll(db, sql: "SELECT term FROM messageTerm").map(Search.Term.init)
-        terms.withLock { $0 = (.now, list) }
-        return list
+        // ponytail: the best 200 conversations; a longer list only costs redraws, nobody reads that far. Filters
+        // alone list the newest 2000 messages, like a folder.
+        let found = try Store.index(db).find(typed, filter, limit: typed.isEmpty ? .max : 200)
+        let rows = try Row.fetchAll(db, sql: "SELECT rowid, * FROM message WHERE rowid IN (\(found.joined().map(String.init).joined(separator: ",")))")
+        let messages = try Dictionary(rows.map { row -> (Int64, Message) in (row[0], try Message(row: row)) }, uniquingKeysWith: { a, _ in a })
+        return found.compactMap { ids in
+            let list = ids.compactMap { messages[$0] }
+            return list.isEmpty ? nil : Conversation(messages: list)
+        }
     }
 }
 
@@ -350,10 +334,13 @@ enum Store {
     /// People whose mail matches what's typed, most recent first.
     static func people(matching typed: String, limit: Int) async -> [Person] {
         (try? await db.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT fromName, fromAddr FROM message WHERE fromAddr LIKE ?1 OR fromName LIKE ?1
-                GROUP BY lower(fromAddr) ORDER BY MAX(sentAt) DESC LIMIT ?2
-                """, arguments: ["%\(typed)%", limit]).map { Person(name: $0["fromName"], address: $0["fromAddr"]) }
+            // ponytail: the newest 400 mails from senders that fit; someone who only wrote long ago shows once more
+            // is typed.
+            let rows = try index(db).senders(Search.terms(typed), limit: 400)
+            var seen = Set<String>()
+            return try Row.fetchAll(db, sql: "SELECT fromName, fromAddr FROM message WHERE rowid IN (\(rows.map(String.init).joined(separator: ","))) ORDER BY sentAt DESC")
+                .map { Person(name: $0["fromName"], address: $0["fromAddr"]) }
+                .filter { seen.insert($0.address.lowercased()).inserted }.prefix(limit).map { $0 }
         }) ?? []
     }
 
@@ -487,7 +474,46 @@ enum Store {
             }
             try db.execute(sql: "CREATE VIRTUAL TABLE messageTerm USING fts5vocab(messageSearch, 'row')")
         }
+        // Search reads every word into memory instead (Search.Index). The number counts each change to what it holds,
+        // so a reader knows from its own snapshot whether the index it has is still right.
+        migrator.registerMigration("v10") { db in
+            try db.drop(table: "messageTerm")
+            try db.dropFTS5SynchronizationTriggers(forTable: "messageSearch")
+            try db.drop(table: "messageSearch")
+            let changed = "BEGIN UPDATE searchRevision SET n = n + 1; END"
+            try db.execute(sql: """
+                CREATE TABLE searchRevision (n INTEGER NOT NULL);
+                INSERT INTO searchRevision VALUES (0);
+                CREATE TRIGGER searchRevision_message_insert AFTER INSERT ON message \(changed);
+                CREATE TRIGGER searchRevision_message_delete AFTER DELETE ON message \(changed);
+                CREATE TRIGGER searchRevision_message_update AFTER UPDATE ON message
+                    WHEN (old.accountId, old.mailboxId, old.threadId, old.sentAt, old.attachments, old.spam, old.fromName, old.fromAddr, old.subject, old.snippet)
+                        IS NOT (new.accountId, new.mailboxId, new.threadId, new.sentAt, new.attachments, new.spam, new.fromName, new.fromAddr, new.subject, new.snippet)
+                    \(changed);
+                CREATE TRIGGER searchRevision_mailbox_insert AFTER INSERT ON mailbox \(changed);
+                CREATE TRIGGER searchRevision_mailbox_delete AFTER DELETE ON mailbox \(changed);
+                CREATE TRIGGER searchRevision_mailbox_update AFTER UPDATE OF role ON mailbox \(changed);
+                """)
+        }
         try! migrator.migrate(db)
         return db
     }()
+
+    private static let held = Mutex<Search.Index?>(nil)
+
+    /// Every word of the mail for searching, read when first asked for and again once mail changed. A second reader
+    /// waits for the first one's read instead of doing it twice.
+    static func index(_ db: GRDB.Database) throws -> Search.Index {
+        let revision = try Int64.fetchOne(db, sql: "SELECT n FROM searchRevision") ?? 0
+        return try held.withLock { held in
+            if let held, held.revision >= revision { return held }
+            guard let connection = db.sqliteConnection else { throw Search.Index.Failed() }
+            let index = try Search.Index(connection, revision: revision)
+            held = index
+            return index
+        }
+    }
+
+    /// Reads the index ahead of the first search, off the main thread.
+    static func warm() async { _ = try? await db.read { try index($0) } }
 }

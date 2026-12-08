@@ -34,6 +34,10 @@ struct NouvexApp: App {
         }
         .onChange(of: phase) { _, phase in if phase == .active { mail.resume() } }
         .defaultSize(width: 1280, height: 800)
+        #if os(macOS)
+        // No title bar: the mail panel has a bar of its own, and the window's buttons sit on the glass.
+        .windowStyle(.hiddenTitleBar)
+        #endif
         .commands {
             CommandGroup(replacing: .newItem) { NewMessage().environment(mail) }
             CommandGroup(after: .sidebar) { Choices().environment(mail) }

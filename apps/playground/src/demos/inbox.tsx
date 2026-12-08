@@ -89,6 +89,21 @@ const initial: Message[] = [
 		date: ago(3, 11, 45),
 	},
 	{
+		id: 13,
+		from: "GitHub",
+		subject: "[Nouvex-cc/Nouvex-Mail] Review requested on #84",
+		snippet: "You were asked to review this pull request.",
+		date: ago(3, 10, 20),
+		unread: true,
+	},
+	{
+		id: 14,
+		from: "GitHub",
+		subject: "[Nouvex-cc/Nouvex-Mail] New issue: Search misses Cc",
+		snippet: "Searching for an address only finds it in From and To.",
+		date: ago(3, 9, 5),
+	},
+	{
 		id: 8,
 		from: "Sofia Rossi",
 		subject: "Photos from the wedding",
@@ -131,7 +146,18 @@ const initial: Message[] = [
 export function InboxDemo() {
 	const [messages, setMessages] = useState(initial);
 	const [selected, setSelected] = useState<Set<number>>(new Set());
+	const [open, setOpen] = useState(false);
 	const toast = useToast();
+	// Mail from one sender within a few hours stacks (the apps use @nouvex/sdk/stacks); the stack goes by its oldest.
+	const stacked = messages.filter((m) => m.from === "GitHub");
+	const head = stacked.length > 1 ? stacked.at(-1) : undefined;
+	const rows = messages.flatMap((m): { m: Message; stack?: boolean; member?: boolean }[] =>
+		!head || m.from !== "GitHub"
+			? [{ m }]
+			: m === stacked[0]
+				? [{ m, stack: true }, ...(open ? stacked.map((s) => ({ m: s, member: true })) : [])]
+				: [],
+	);
 
 	const remove = (ids: number[], title: string) => {
 		const gone = messages.filter((m) => ids.includes(m.id));
@@ -149,11 +175,21 @@ export function InboxDemo() {
 	return (
 		<div className="relative w-full">
 			<div className="h-120 overflow-y-auto rounded-lg border border-line p-1">
-				<MessageList onSelectionChange={(rows) => setSelected(new Set(rows.map((i) => messages[i]?.id ?? -1)))}>
-					{messages.map((m) => (
+				<MessageList onSelectionChange={(at) => setSelected(new Set(at.map((i) => rows[i]?.m.id ?? -1)))}>
+					{rows.map(({ m, stack, member }) => (
 						<MessageRow
-							key={m.id}
+							key={stack ? "stack" : m.id}
 							{...m}
+							{...(stack && {
+								stack: { id: String(head?.id), open, onToggle: () => setOpen((o) => !o) },
+								count: stacked.length,
+								snippet: stacked
+									.slice(1)
+									.map((s) => s.subject)
+									.join(", "),
+								unread: stacked.some((s) => s.unread),
+							})}
+							stacked={member ? String(head?.id) : undefined}
 							email={emails[m.from]}
 							account={m.id % 2 ? { name: "Work", color: "blue" } : { name: "Private", color: "green" }}
 							onWrite={() => toast.add({ title: `New message to ${m.from}` })}
@@ -161,7 +197,7 @@ export function InboxDemo() {
 							selected={selected.has(m.id)}
 							selecting={selected.size > 0}
 							onOpen={() => setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, unread: false } : x)))}
-							onArchive={() => remove([m.id], "Archived")}
+							onArchive={() => remove(stack ? stacked.map((s) => s.id) : [m.id], "Archived")}
 							onDelete={() => remove([m.id], "Deleted")}
 							onSnooze={(until) =>
 								remove(
