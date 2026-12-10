@@ -2,8 +2,9 @@
 import GRDB
 import SwiftUI
 
-/// A native split view: the sidebar on Liquid Glass, the mail on paper, title, search and actions in the toolbar. A
-/// conversation is pushed over its list. A new message docks in the bottom right, or comes up as a sheet on a phone.
+/// On the Mac the window is one sheet of glass: folders sit on it on the left, and the mail lies in it as a paper
+/// panel with a small gap to the window's edge. The window has no toolbar; search and actions are in a bar in the panel. Elsewhere it's a native split view. A conversation
+/// is pushed over its list. A new message docks in the bottom right, or comes up as a sheet on a phone.
 struct Shell: View {
     @Environment(Mail.self) private var mail
     @State private var query = ""
@@ -29,31 +30,46 @@ struct Shell: View {
         )
     }
 
-    var body: some View {
-        @Bindable var mail = mail
+    @ViewBuilder private var frame: some View {
+        #if os(macOS)
+        HStack(spacing: 0) {
+            Sidebar {}.frame(width: 240)
+            detail
+                .background(.paper)
+                // Its corners follow the window's own, drawn around the same centers.
+                .clipShape(ConcentricRectangle(corners: .concentric(minimum: .fixed(Radius.md)), isUniform: true))
+                .padding([.top, .trailing, .bottom], 8)
+                // Up beside the window's buttons: the panel has a bar of its own (PanelBar), the window none.
+                .ignoresSafeArea(edges: .top)
+        }
+        // The glass takes on the frame's own tone, so the paper lies in it a step apart instead of as a dark hole.
+        .containerBackground(for: .window) { Rectangle().fill(.ultraThinMaterial).overlay(Color.sunken.opacity(0.6)) }
+        #else
         NavigationSplitView(preferredCompactColumn: $column) {
             Sidebar { column = .detail }.navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 320)
         } detail: {
-            NavigationStack {
-                MailList(query: $query, searching: $searching)
-                    .navigationDestination(item: $mail.thread) { thread in
-                        ThreadView(threadId: thread).id(thread)
-                    }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !narrow, let d = mail.compose { Composer(placement: .dock).id(d.draftId).padding(.trailing, 20) }
-            }
-            #if os(macOS)
-            // Stays in the toolbar while a conversation is open, like Mail.
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("New message", systemImage: "square.and.pencil") { mail.write(mail.compose ?? Draft(accountId: mail.sender)) }
-                        .help("New message (⌘N)")
-                }
-            }
-            #endif
+            detail
         }
-        .environment(\.composer, composer)
+        #endif
+    }
+
+    private var detail: some View {
+        @Bindable var mail = mail
+        return NavigationStack {
+            MailList(query: $query, searching: $searching)
+                .navigationDestination(item: $mail.thread) { thread in
+                    ThreadView(threadId: thread).id(thread)
+                }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !narrow, let d = mail.compose { Composer(placement: .dock).id(d.draftId).padding(.trailing, 20) }
+        }
+    }
+
+    var body: some View {
+        @Bindable var mail = mail
+        frame
+            .environment(\.composer, composer)
         #if os(iOS)
         // A glass card of its own rather than a sheet: a sheet snaps to the screen's edges and loses its glass once the
         // keyboard comes up. It grows out of the button it was started with, and the keyboard only lifts its lower edge.
@@ -202,6 +218,10 @@ struct Sidebar: View {
             #endif
         }
         .listStyle(.sidebar)
+        #if os(macOS)
+        // Straight on the window's glass.
+        .scrollContentBackground(.hidden)
+        #endif
         // Icons as quiet as the text around them, not in the ink accent.
         .tint(.muted)
         .safeAreaInset(edge: .top, spacing: 8) {

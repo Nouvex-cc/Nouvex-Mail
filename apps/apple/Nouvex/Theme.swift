@@ -294,6 +294,45 @@ struct IconButton: View {
     }
 }
 
+#if os(macOS)
+/// The bar at the top of the Mac's mail panel, in place of a window toolbar: what it holds lies in the paper, in line
+/// with the rows under it and clear of the panel's upper edge.
+struct PanelBar<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 8) { content }
+            .frame(minHeight: 36)
+            .padding(.leading, 16).padding(.trailing, 20)
+            .padding(.top, 14).padding(.bottom, 6)
+            .background(.paper)
+            // The window has no title bar to take it by.
+            .gesture(WindowDragGesture())
+    }
+}
+
+/// Buttons that belong together in the panel's bar, on one piece of glass like a group in a window's toolbar.
+struct BarGroup<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 2) { content }
+            .padding(.horizontal, 4)
+            .frame(height: 36)
+            .glass(in: Capsule())
+    }
+}
+
+extension View {
+    /// A menu behind an icon, as quiet as an IconButton next to it.
+    func quietMenu() -> some View {
+        menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).labelStyle(.iconOnly)
+            .font(.system(size: 15)).foregroundStyle(.muted)
+            .frame(width: tapSize, height: tapSize)
+    }
+}
+#endif
+
 /// A text field with the input border; the border turns ink while typing in it.
 struct Field: ViewModifier {
     var focused: Bool

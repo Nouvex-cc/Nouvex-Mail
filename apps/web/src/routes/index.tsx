@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+
+import { stack } from "@nouvex/sdk/stacks";
 import {
 	AccountSwitcher,
 	AppShell,
@@ -75,6 +77,9 @@ const categories: [Category, string][] = [
 // Rows are conversations; the key is what selection and opening go by.
 const keyOf = (m: Message) => m.threadId || m.id;
 const key = (thread: Message[]) => (thread[0] ? keyOf(thread[0]) : "");
+
+// A row of the list: a conversation, a stack of them, or a conversation in an open stack.
+type Row = { key: string; thread: Message[]; stack?: { id: string; threads: Message[][] }; stacked?: string };
 
 // The folder and the open conversation live in the URL, so the browser's back button goes from a message to its
 // folder and from folder to folder, and a link to a conversation opens it.
@@ -370,6 +375,25 @@ function Inbox() {
 
 	// One row per conversation, at its newest message in view.
 	const threads = [...Map.groupBy(listed ?? [], keyOf).values()];
+	// In the inbox, conversations one sender started in a short time stack into one row (@nouvex/sdk/stacks); an open
+	// stack lists them under it. A stack goes by its oldest conversation, so new mail joining it keeps it open.
+	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+	const bundles =
+		role === "inbox" && !searching
+			? stack(threads, (t) => ({
+					from: t[0]?.fromAddr ?? "",
+					at: Date.parse(t[0]?.sentAt ?? ""),
+					starred: t.some((m) => m.starred === 1),
+				}))
+			: threads.map((t) => [t]);
+	const items = bundles.flatMap((b): Row[] => {
+		const [first] = b;
+		if (!first) return [];
+		if (b.length === 1) return [{ key: key(first), thread: first }];
+		const id = key(b.at(-1) ?? first);
+		const head = { key: `stack:${id}`, thread: first, stack: { id, threads: b } };
+		return unfolded.has(id) ? [head, ...b.map((t) => ({ key: key(t), thread: t, stacked: id }))] : [head];
+	});
 	// The count covers the whole conversation, your replies in Sent included.
 	const threadIds = threads.map((t) => t[0]?.threadId ?? "").filter(Boolean);
 	const sizes = useLiveQuery(
@@ -526,7 +550,12 @@ function Inbox() {
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a different view starts without a selection
 	useEffect(() => setSelected(new Set()), [shown.join(), query]);
-	const picked = threads.filter((t) => selected.has(key(t)));
+	// A selected stack picks all of its conversations.
+	const picked = [
+		...new Map(
+			items.filter((r) => selected.has(r.key)).flatMap((r) => (r.stack?.threads ?? [r.thread]).map((t) => [key(t), t])),
+		).values(),
+	];
 	const inScope = (id: string) => (current === "all" ? !archived.has(id) && !restingIds.has(id) : members.includes(id));
 	const failing = (accounts.data ?? []).filter((a) => a.syncError && inScope(a.id));
 	// 1 is All inboxes, then the groups and the accounts in the user's order.
@@ -757,27 +786,53 @@ function Inbox() {
 							</Tabs.List>
 						</Tabs.Root>
 					)}
-					<MessageList onSelectionChange={(rows) => setSelected(new Set(rows.map((i) => key(threads[i] ?? []))))}>
-						{threads.map((thread) => {
+					<MessageList onSelectionChange={(rows) => setSelected(new Set(rows.map((i) => items[i]?.key ?? "")))}>
+						{items.map(({ key: k, thread, stack: s, stacked }) => {
 							// biome-ignore lint/style/noNonNullAssertion: groupBy never makes an empty group
 							const m = thread[0]!;
 							const to = byId.get(m.accountId);
+							// A stack's actions apply to every conversation in it.
+							const all = s?.threads ?? [thread];
+							const move = (change: Parameters<typeof moveThread>[1]) => {
+								for (const t of all) moveThread(t, change);
+							};
 							return (
 								<MessageRow
-									key={keyOf(m)}
+									key={k}
+									stack={
+										s && {
+											id: s.id,
+											open: unfolded.has(s.id),
+											onToggle: () =>
+												setUnfolded((u) => {
+													const next = new Set(u);
+													if (!next.delete(s.id)) next.add(s.id);
+													return next;
+												}),
+										}
+									}
+									stacked={stacked}
 									from={m.fromName || m.fromAddr}
 									email={m.fromAddr}
 									account={mixed && to ? { name: named(to), color: to.color } : undefined}
 									subject={m.subject}
-									snippet={m.snippet}
-									count={sizes?.get(m.threadId) ?? thread.length}
-									attachments={thread.reduce((n, t) => n + t.attachments.length, 0)}
+									// A closed stack names what else is in it.
+									snippet={
+										s
+											? s.threads
+													.slice(1)
+													.map((t) => t[0]?.subject || "(no subject)")
+													.join(", ")
+											: m.snippet
+									}
+									count={s ? s.threads.length : (sizes?.get(m.threadId) ?? thread.length)}
+									attachments={s ? 0 : thread.reduce((n, t) => n + t.attachments.length, 0)}
 									date={new Date(m.sentAt)}
-									unread={thread.some((t) => t.seen === 0)}
-									fresh={thread.some((t) => Date.now() - (arrived.get(t.id) ?? 0) < 3000)}
-									starred={isStarred(thread)}
-									onStar={() => toggleStar(thread)}
-									selected={selected.has(key(thread))}
+									unread={all.some((t) => t.some((x) => x.seen === 0))}
+									fresh={all.some((t) => t.some((x) => Date.now() - (arrived.get(x.id) ?? 0) < 3000))}
+									starred={!s && isStarred(thread)}
+									onStar={s ? undefined : () => toggleStar(thread)}
+									selected={selected.has(k)}
 									selecting={selected.size > 0}
 									onOpen={() => {
 										if (folder === "drafts") return void resume(m);
@@ -791,18 +846,18 @@ function Inbox() {
 											staleTime: Number.POSITIVE_INFINITY,
 										})
 									}
-									onArchive={folder === "archive" ? undefined : () => moveThread(thread, { archive: true })}
+									onArchive={folder === "archive" ? undefined : () => move({ archive: true })}
 									onSnooze={
 										role === "inbox"
 											? (until) => {
-													moveThread(thread, { snoozeUntil: until.toISOString() });
+													move({ snoozeUntil: until.toISOString() });
 													toast.add({
 														title: `Snoozed until ${when(until)}`,
 													});
 												}
 											: undefined
 									}
-									onDelete={() => moveThread(thread, { trash: true })}
+									onDelete={() => move({ trash: true })}
 								/>
 							);
 						})}

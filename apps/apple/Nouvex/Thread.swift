@@ -40,7 +40,13 @@ struct ThreadView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+        #if os(macOS)
+        .safeAreaInset(edge: .top, spacing: 0) { bar }
+        // Back is in the bar; the window has no toolbar for the system's.
+        .navigationBarBackButtonHidden()
+        #else
         .toolbar { toolbar }
+        #endif
         .sheet(isPresented: Binding(get: { compact && snoozing }, set: { snoozing = $0 })) {
             WhenPicker(action: "Snooze", pick: snooze)
             .presentationDetents([.medium])
@@ -138,8 +144,51 @@ struct ThreadView: View {
     private var inset: CGFloat { compact ? 16 : 24 }
     private var draft: Message? { messages.last.flatMap { drafts.contains($0.mailboxId) ? $0 : nil } }
 
+    #if os(macOS)
+    /// Back, the subject and what can be done with the conversation, in the panel like the list's bar.
+    private var bar: some View {
+        PanelBar {
+            BarGroup { IconButton(label: "Back", symbol: "chevron.left", key: "Esc", action: back) }
+            Text(subject).font(.md.weight(.semibold)).foregroundStyle(.ink).lineLimit(1).padding(.leading, 4)
+            Spacer(minLength: 16)
+            if scheme == .dark, rich == nil {
+                // In the dark appearance mail is turned dark; this shows it in the colors it was sent with, and back.
+                BarGroup {
+                    IconButton(label: original ? "Show dark colors" : "Show original colors", symbol: original ? "moon" : "moon.fill") { original.toggle() }
+                }
+            }
+            BarGroup {
+                if let draft {
+                    Button("Edit draft") { Task { mail.write(await Draft.resume(draft)) } }.buttonStyle(QuietButtonStyle())
+                }
+                if messages.count == 1, messages[0].rich {
+                    IconButton(label: classic ? "Show the designed version" : "Show the classic version", symbol: classic ? "sparkles.rectangle.stack" : "doc.plaintext") { classic.toggle() }
+                }
+                let starred = messages.contains(where: \.starred)
+                IconButton(label: starred ? "Unstar" : "Star", symbol: starred ? "star.fill" : "star", key: "S", tint: starred ? .star : nil) {
+                    mail.update(messages, toggleStar: true)
+                }
+                IconButton(label: "Mark as unread", symbol: "envelope.badge", key: "⇧U") {
+                    mail.update(messages, seen: false)
+                    back()
+                }
+                IconButton(label: "Snooze", symbol: "clock", key: "H") { snoozing = true }
+                    .popover(isPresented: $snoozing) { WhenPicker(action: "Snooze", pick: snooze) }
+            }
+            BarGroup {
+                IconButton(label: "Archive", symbol: "archivebox", key: "E") { leave { mail.update(inFolder, archive: true) } }
+                IconButton(label: "Delete", symbol: "trash", key: "#") { leave { mail.update(inFolder, trash: true) } }
+                if let last = messages.last {
+                    Menu("More", systemImage: "ellipsis") { SortMenu(message: last) }.quietMenu().help("More")
+                }
+            }
+            BarGroup {
+                IconButton(label: "New message", symbol: "square.and.pencil", key: "⌘N") { mail.write(mail.compose ?? Draft(accountId: mail.sender)) }
+            }
+        }
+    }
+    #else
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        #if os(iOS)
         // Items of the system's bottom bar, laid out like search and New message in the list, so both sit alike.
         if narrow, let newest {
             let to = replyTo(newest)
@@ -174,7 +223,6 @@ struct ThreadView: View {
             }
             .composerSource("forward", in: composer)
         }
-        #endif
         if scheme == .dark, rich == nil {
             ToolbarItem { colors }
             if #available(iOS 26, *) { ToolbarSpacer(.fixed) }
@@ -253,6 +301,8 @@ struct ThreadView: View {
             }
         }
     }
+
+    #endif
 
     /// Archive, delete and snooze move what's in the folder being read, not the replies sitting in Sent.
     private var inFolder: [Message] {

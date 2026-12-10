@@ -2,6 +2,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { cn } from "../../lib";
 import { Highlight } from "../highlight";
+import { drawer } from "./stack";
 
 export type MessageListProps = {
 	children: ReactNode;
@@ -113,7 +114,7 @@ function Arrivals() {
 				if (before !== undefined) for (const a of glides(r)) a.cancel();
 				const top = r.offsetTop;
 				if (before === undefined) {
-					if (!onScreen(r, top)) continue;
+					if (!onScreen(r, top) || r.dataset.stacked) continue;
 					const delay = Math.min(arrived++ * 15, 150);
 					r.animate({ opacity: [0, 1] }, { duration: 200, delay, easing: "ease-out", fill: "backwards" });
 					glow(r, delay);
@@ -126,6 +127,13 @@ function Arrivals() {
 					glow(r, 0);
 				}
 			}
+			// A stack that opened unfolds its conversations from under itself.
+			for (const head of all.filter((r) => r.dataset.stack)) {
+				const members = all.filter((r) => r.dataset.stacked === head.dataset.stack && !from.has(r));
+				if (members.length && onScreen(head, head.offsetTop)) drawer(head, members, [0, 1], 200);
+			}
+			// Once unfolded, a row is just a row again.
+			for (const r of all) for (const a of r.getAnimations()) if (a.id === "drawer" && from.has(r)) a.cancel();
 			measure();
 		});
 		watch.observe(list, { childList: true });

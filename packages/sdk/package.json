@@ -6,7 +6,8 @@
 	"exports": {
 		".": "./src/index.ts",
 		"./crypto": "./src/crypto.ts",
-		"./focus": "./src/focus.ts"
+		"./focus": "./src/focus.ts",
+		"./stacks": "./src/stacks.ts"
 	},
 	"scripts": {
 		"test": "bun test",

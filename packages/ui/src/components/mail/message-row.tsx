@@ -9,6 +9,7 @@ import { Tooltip } from "../tooltip";
 import { LabelChip, type LabelColor, type MailLabel } from "./label";
 import { SenderCard } from "./sender-card";
 import { SnoozePicker } from "./snooze-picker";
+import { fold } from "./stack";
 
 export type MessageRowProps = {
 	from: string;
@@ -41,6 +42,13 @@ export type MessageRowProps = {
 	/** Shown on the sender card. */
 	onWrite?: () => void;
 	onShowMessages?: () => void;
+	/**
+	 * The row heads a stack of conversations from one sender: it looks like a deck, opening it unfolds them below and
+	 * its actions apply to all of them. `count` is how many conversations it holds.
+	 */
+	stack?: { id: string; open: boolean; onToggle: () => void };
+	/** The id of the open stack this row belongs to, so it unfolds from under it. */
+	stacked?: string;
 };
 
 const action =
@@ -74,6 +82,8 @@ export function MessageRow({
 	onDelete,
 	onWrite,
 	onShowMessages,
+	stack,
+	stacked,
 }: MessageRowProps) {
 	const [snoozing, setSnoozing] = useState(false);
 	const [dx, setDx] = useState(0);
@@ -129,23 +139,47 @@ export function MessageRow({
 			</Tooltip>
 		);
 
+	// A stack folds its conversations back under itself before they leave the list.
+	const row = useRef<HTMLDivElement>(null);
+	// The stack takes its closed look while they fold, not after.
+	const [closing, setClosing] = useState(false);
+	const open = !!stack?.open && !closing;
+	const toggle = () => {
+		if (!stack) return onOpen?.();
+		if (!stack.open || !row.current) return stack.onToggle();
+		setClosing(true);
+		void fold(row.current).then(() => {
+			stack.onToggle();
+			setClosing(false);
+		});
+	};
+
 	return (
 		<div
+			ref={row}
 			data-row
 			data-fresh={fresh || undefined}
+			data-stack={stack?.id}
+			data-stacked={stacked}
 			role="option"
 			tabIndex={0}
 			aria-selected={selected}
-			aria-label={`${unread ? "Unread, " : ""}${from}${count > 1 ? `, ${count} messages` : ""}${account ? `, to ${account.name}` : ""}, ${subject}, ${formatMailDateLong(date)}`}
-			// A hairline between rows, starting at the sender so the checkbox column stays open.
-			className="group relative touch-pan-y overflow-hidden rounded-md outline-none select-none after:absolute after:right-4 after:bottom-0 after:left-15 after:h-px after:bg-line last:after:hidden focus-visible:outline-2 focus-visible:-outline-offset-2"
-			onClick={() => onOpen?.()}
+			aria-label={`${unread ? "Unread, " : ""}${from}${stack ? `, ${stack.open ? "open " : ""}stack of ${count} conversations` : count > 1 ? `, ${count} messages` : ""}${account ? `, to ${account.name}` : ""}, ${subject}, ${formatMailDateLong(date)}`}
+			// A hairline between rows, starting at the sender so the checkbox column stays open. A stack has its deck
+			// instead, in the room below it.
+			className={cn(
+				"group relative touch-pan-y overflow-hidden rounded-md outline-none select-none focus-visible:outline-2 focus-visible:-outline-offset-2",
+				stack
+					? "pb-2"
+					: "after:absolute after:right-4 after:bottom-0 after:left-15 after:h-px after:bg-line last:after:hidden",
+			)}
+			onClick={toggle}
 			onPointerEnter={onPreload}
 			onFocus={onPreload}
 			onKeyDown={(e) => {
 				if (e.target !== e.currentTarget) return;
 				const key = e.key.toLowerCase();
-				if (key === "enter") onOpen?.();
+				if (key === "enter") toggle();
 				else if (key === "e") onArchive?.();
 				else if (key === "h" && onSnooze) setSnoozing(true);
 				else if (key === "s") onStar?.();
@@ -175,12 +209,34 @@ export function MessageRow({
 			{dx !== 0 && (
 				<div
 					className={cn(
-						"absolute inset-0 flex items-center px-4 text-on-ink [&_svg]:size-4",
+						"absolute inset-x-0 top-0 flex h-11 items-center rounded-md px-4 text-on-ink [&_svg]:size-4",
 						dx < 0 ? "justify-end bg-positive" : "bg-accent",
 					)}
 				>
 					{dx < 0 ? <Archive strokeWidth={1.75} /> : <Clock strokeWidth={1.75} />}
 				</div>
+			)}
+			{/* The conversations under a closed stack peek out below it, each a little narrower, like a deck. */}
+			{stack && (
+				<span aria-hidden>
+					{/* The card in front, a little in from the edges and below the row above, so its frame never meets a hairline or the panel's edge; the text stays in line with other rows. */}
+					<span
+						className={cn(
+							"absolute inset-x-1 top-1 h-10 rounded-md border transition-colors duration-150",
+							open ? "border-transparent" : "border-line",
+						)}
+					/>
+					{["inset-x-2.5 top-11", "inset-x-4 top-12"].map((at) => (
+						<span
+							key={at}
+							className={cn(
+								"absolute h-1 origin-top rounded-b-md border border-t-0 border-line bg-sunken transition duration-150 ease-out",
+								at,
+								open && "scale-y-0 opacity-0",
+							)}
+						/>
+					))}
+				</span>
 			)}
 			<div ref={content} className={cn("relative flex h-11 items-center gap-3 pr-4 pl-2", dx !== 0 && "bg-paper")}>
 				{/* The whole left edge, not just the checkbox: press to toggle, drag across rows to select them (MessageList). */}
@@ -209,7 +265,14 @@ export function MessageRow({
 					</span>
 					{count > 1 && <span className="shrink-0 text-xs font-normal text-muted">{count}</span>}
 				</span>
-				<span className="flex min-w-0 flex-1 items-center gap-1.5">
+				{/* An open stack lists its conversations right below, so it keeps only the sender. */}
+				<span
+					className={cn(
+						"flex min-w-0 flex-1 items-center gap-1.5",
+						stack && "transition-opacity duration-150",
+						open && "opacity-0",
+					)}
+				>
 					{labels.slice(0, 2).map((l) => (
 						<LabelChip key={l.name} {...l} />
 					))}
