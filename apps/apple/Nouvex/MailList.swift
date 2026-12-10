@@ -190,11 +190,11 @@ struct MailList: View {
         if editMode.isEditing {
             ToolbarItemGroup(placement: .bottomBar) {
                 let picked = shown.filter { selection.contains($0.id) }.flatMap(\.messages)
-                Button("Archive", systemImage: "archivebox") { bulk { mail.update(picked, archive: true) } }
+                Button("Delete", systemImage: "trash", role: .destructive) { bulk { mail.update(picked, trash: true) } }
                 Spacer()
                 Button("Mark as read", systemImage: "envelope.open") { bulk { mail.update(picked, seen: true) } }
                 Spacer()
-                Button("Delete", systemImage: "trash", role: .destructive) { bulk { mail.update(picked, trash: true) } }
+                Button("Archive", systemImage: "archivebox") { bulk { mail.update(picked, archive: true) } }
             }
         } else if !compact {
             ToolbarItem(placement: .topBarTrailing) {
